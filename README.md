@@ -1,63 +1,56 @@
 # 48 V / 13S 锂电池组数字孪生
 
-课程项目：面向电动滑板车 / 小型储能电池组的数字孪生。运维人员只能看到电压、电流、表面温度，
-孪生实时估计 **SoC、内阻/健康度、核心温度、剩余续航**，在故障初期给出原因和建议，并支持
-what-if 负载评估。
+只观测电压、电流和表面温度，能否估计一组电池还能运行多久，并发现异常？这个课程项目用电动滑板车和小型储能电池组的**仿真工况**演示整个过程。MQTT 传递测量值，SQLite 保存历史，Twin 估计 SoC、内阻、核心温度与剩余续航。Streamlit 面板支持告警解释和负载假设分析。
 
-项目自带一个“真实世界”模拟器。Plant 模拟器与 Twin 使用 **不同的模型结构、不同的参数**，
-truth 只写入本地 CSV，不经过 MQTT；这避免“用同一个模型验证自己”的循环论证。
+[课程视频 · 10 分 55 秒](video/final/battery_dt_course_project_1080p.mp4) · [视频讲稿](video/script.md) · [T1–T5 评估报告](reports/results.md) · [评估图表](reports/figures/) · [系统配置](config/system.yaml)
+
+Plant 用双 RC 支路模拟电池，Twin 用单 RC 支路估计状态。两者参数不同，模拟真值单独写入本地 CSV，不经 MQTT 传给 Twin。下文结果来自仿真，未用真实电池验证。
 
 ## 1. 快速开始
 
-当前目录已经包含本地 `.venv`。直接运行：
+### 从新克隆的仓库启动
+
+建议使用 Linux 或 WSL2、Bash 和 Python 3.12。[启动器](scripts/run_all.py) 通过 POSIX 进程组管理服务。仓库不包含本机的 `.venv`，首次使用需创建环境。已有代码时，在仓库根目录跳过前两行。
 
 ```bash
-cd battery_dt
+git clone https://github.com/chenwudao/Battery-Digital-Twin.git
+cd Battery-Digital-Twin
+python3.12 -m venv .venv
 source .venv/bin/activate
-python scripts/run_all.py --fresh
+python -m pip install -r requirements.txt
+python scripts/run_all.py
 ```
 
-环境：Python 3.12；已在项目内 `.venv` 和一个完全干净的临时 venv 中验证。
+打开 [Streamlit 面板](http://localhost:8501)，确认监控页持续收到测量值与状态估计。默认使用两小时城市工况，按 10 倍速度约 12 分钟跑完。按 `Ctrl+C` 停止服务。以后重新打开终端时只需激活环境并运行最后一条命令。
 
-打开 <http://localhost:8501>。按 `Ctrl+C` 停止全部服务。
+> **重复实验前请保留需要的数据。** `--fresh` 会删除并重建 [SQLite 数据库](src/battery_dt/storage/ingestor.py)，默认路径为 `data/battery_dt.db`。即使不加该参数，[模拟器](src/battery_dt/simulator/publisher.py) 也会重写本轮的 `data/truth_pack01.csv`，启动器会重写对应服务日志。
 
-**成品课程视频：** `video/final/battery_dt_course_project_1080p.mp4`（10:55，1080p，
-英文旁白 + 内嵌英文字幕；独立字幕 `video/final/battery_dt_course_project.srt`）。
-构建说明、章节表与完整讲稿见 `video/README.md` 和 `video/script.md`。
+### 验证数据是否写入
 
-`run_all.py` 会检查 `127.0.0.1:1883`：
-
-- 如果端口已经打开，使用已有的 Mosquitto；
-- 如果没有，自动启动项目内的纯 Python `amqtt` broker。因此 **没有 Docker 也能跑**。
-
-也可以用 Docker 启动 Mosquitto：
+先停止上一轮服务。在已激活环境的仓库根目录执行以下命令，模拟 300 秒工况，跳过面板并在模拟器结束后自动停止其余服务。
 
 ```bash
-docker compose up -d
-python scripts/run_all.py --fresh
+python scripts/run_all.py --no-dashboard --speed 20 --duration 300 --exit-with-simulator
+python scripts/query_db.py --variable voltage_V --limit 5
 ```
 
-演示时间：默认 profile 是 2 小时城市工况，加速 10 倍，约 12 分钟跑完。短视频/快速联调可以：
+在[查询脚本](scripts/query_db.py)的输出中检查 `measurements` 和 `twin_outputs` 表的行数、最近的电压值及 `latest twin output`。复用已有数据库时，核对时间戳，避免将历史记录当作本轮结果。未出现新记录时，先查看 `logs/ingestor.log` 和 `logs/twin.log`。
+
+### 选择服务与演示速度
+
+默认 MQTT 地址为 `127.0.0.1:1883`。端口空闲时，脚本自动启动内置的 Python `amqtt`，无需 Docker。端口已开放时，脚本会尝试复用该服务，请确认它是本次演示使用的 MQTT broker。
+
+以下启动方式按需选一种。切换方式前先停止上一轮服务。
 
 ```bash
-# 6 分钟：20 倍加速
-python scripts/run_all.py --fresh --speed 20
-# 只跑 5 分钟仿真时间做冒烟测试
-python scripts/run_all.py --fresh --speed 20 --duration 300
-# 不自动启动 dashboard / simulator
-python scripts/run_all.py --fresh --no-dashboard
+# 约 6 分钟跑完整个默认工况
+python scripts/run_all.py --speed 20
+
+# 已有 MQTT 数据源时，不启动模拟器和面板
+python scripts/run_all.py --no-dashboard --no-simulator
 ```
 
-如果要在一个全新的机器上重建环境：
-
-```bash
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -i https://pypi.tuna.tsinghua.edu.cn/simple -r requirements.txt
-```
-
-当前 `.venv` 使用了系统预装的科学计算包（`--system-site-packages`），但 `requirements.txt`
-已经锁定全部依赖，标准 venv 也可以安装。项目内没有绝对路径，换目录后只需重新运行脚本。
+如需使用 Docker 的 Mosquitto，可先在仓库根目录执行 `docker compose up -d`，待 broker 就绪后再执行 `python scripts/run_all.py`。
 
 ## 2. 架构与数据流
 
@@ -135,12 +128,9 @@ Telemetry 示例：
 ```bash
 # 终端 1：看所有消息
 python scripts/mqtt_monitor.py
-
-# 终端 2：强杀 simulator，触发 LWT
-pkill -9 -f src/battery_dt/simulator/publisher.py
 ```
 
-Dashboard 会在 8 s 内显示数据延迟，15 s 后显示离线；broker 中 retained 的 status 也会变成
+在隔离演示实例中只中断本轮模拟器进程，保持 broker、采集器和面板运行。具体进程号以本次启动日志中的 `simulator` 行为准。Dashboard 会在 8 s 内显示数据延迟，15 s 后显示离线；broker 中 retained 的 status 也会变成
 offline。
 
 Ingestor 使用固定 client id + `clean_session=False`，重启后可继续使用 broker 的会话。QoS1 下
@@ -237,7 +227,7 @@ T4 的阈值只用正常数据确定（正常残差 99.5 分位等），故障�
 
 ## 7. 用户服务（Streamlit）
 
-Dashboard 不是“只画曲线”，三个页面分别对应看、判断、决策：
+Dashboard 提供四个页面。
 
 1. **监控**：实测/预测电压叠加、SoC、SoH、核心温度、剩余续航、数据新鲜度；
 2. **异常与解释**：活动告警卡片包含原因和建议；EKF pre-fit 残差、R0 比率、SoC 一致性；
@@ -258,12 +248,12 @@ Dashboard 不是“只画曲线”，三个页面分别对应看、判断、决�
 
 1. 画问题、用户、三个决策问题（还能跑多久 / 是否在劣化 / 会不会过热）。
 2. 起身展示架构、变量表、plant vs twin 表。
-3. `python scripts/run_all.py --fresh`，Dashboard 打开。
+3. `python scripts/run_all.py`，打开 Dashboard。
 4. 另一终端 `python scripts/mqtt_monitor.py`，展示 telemetry、twin/state、status、meta。
 5. 展示 SoC 从错误初值 0.60 收敛到约 0.95（DB 历史曲线）。
 6. 侧边栏把负载改为 18 A / 10 min → 观察电流和续航预测改变；说明“新数据更新输出”。
 7. 注入冷却失效（先在 18 A 负载下），30 s 至几分钟后出现 THERMAL_ANOMALY，展示原因和建议。
-8. 用 `pkill -9 -f src/battery_dt/simulator/publisher.py` 触发 LWT，Dashboard 变红。
+8. 在隔离演示实例中观察模拟器意外离线后的 LWT 消息和面板变化。
 9. 切到 What-if，输入 20 A / 30 min / 35 °C，展示建议电流和预测时间。
 10. 打开 `reports/results.md` 和图表，讲 T1–T5 指标、阈值标定方式和局限。
 
@@ -271,6 +261,8 @@ Dashboard 不是“只画曲线”，三个页面分别对应看、判断、决�
 直到工况重新出现电流变化才转为 RESISTANCE_ANOMALY。这一点也写在局限里。
 
 ## 9. 运行评估与测试
+
+[参数辨识](scripts/identify_params.py) 会重写模型参数与辨识报告，[离线评估](scripts/evaluate.py) 会重新生成评估报告和图表。如需对照，请先保留自己的改动。只查看已有结果，可直接阅读 [T1–T5 报告](reports/results.md)。
 
 ```bash
 python scripts/identify_params.py --reuse-log
@@ -282,7 +274,7 @@ python -m pytest -q
 - `reports/figures/`：评估图；
 - `reports/identification_metrics.csv`：HPPC 辨识指标；
 - 测试覆盖 OCV/ECM、预处理、EKF/SoC 收敛、what-if、SQLite 去重、MQTT QoS1/retained 往返；
-  当前 **13 个测试全部通过**。
+  课程提交时记录为 **13 个测试全部通过**。本地结果以当前环境的测试输出为准。
 
 评估脚本在进程内运行 plant 和 twin。truth 保存在独立 DataFrame 中，twin 的 `step()` 只接收
 telemetry；评估结束后才按 `seq` 合并用于打分。
@@ -290,7 +282,7 @@ telemetry；评估结束后才按 `seq` 合并用于打分。
 ## 10. 目录
 
 ```text
-battery_dt/
+Battery-Digital-Twin/
 ├─ README.md
 ├─ requirements.txt
 ├─ docker-compose.yml
@@ -345,12 +337,12 @@ battery_dt/
   `scripts/query_db.py`。
 - **Dashboard 空白**：看 `logs/dashboard.log`；确认 broker、ingestor、twin、simulator 顺序。
 - **数据库无数据**：`logs/ingestor.log` 会打印 seq、行数和缺口；检查 broker 端口。
-- **PyPI 连接失败**：使用上面的清华镜像命令。
+- **PyPI 连接失败**：检查当前环境的网络和软件源配置，再运行 `python -m pip install -r requirements.txt`。
 - **模拟器停止后 Dashboard 变红**：这是预期的数据过期/LWT 行为，不是故障。
 
 ## 13. 课程视频成品
 
-`video/final/battery_dt_course_project_1080p.mp4` 已生成：
+[课程视频](video/final/battery_dt_course_project_1080p.mp4) 附有 [独立字幕](video/final/battery_dt_course_project.srt)、[章节表](video/final/chapters.txt) 和 [构建说明](video/README.md)。
 
 - 10 分 55 秒，1920×1080，H.264/AAC；
 - 英文技术旁白（Edge TTS，`en-US-AndrewNeural`）+ 内嵌英文字幕；
