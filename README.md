@@ -1,4 +1,11 @@
-# 48 V / 13S 锂电池组数字孪生
+# Battery Digital Twin · 48 V / 13S 锂电池组数字孪生
+
+[中文](#zh) · [English](#english)
+
+How long can a simulated battery pack sustain its current load? Follow voltage, current and surface temperature from MQTT to a state estimator, then try a different load in Streamlit.
+
+<a id="zh"></a>
+
 
 只观测电压、电流和表面温度，能否估计一组电池还能运行多久，并发现异常？这个课程项目用电动滑板车和小型储能电池组的**仿真工况**演示整个过程。MQTT 传递测量值，SQLite 保存历史，Twin 估计 SoC、内阻、核心温度与剩余续航。Streamlit 面板支持告警解释和负载假设分析。
 
@@ -363,3 +370,62 @@ Battery-Digital-Twin/
 
 录屏时使用 `--fresh --speed 20`，先等待 66 s 让初始收敛瞬态离开图表，再执行负载/故障/
 what-if/LWT 操作。`video/frames_demo/` 和 `video/segments/` 是可再生的中间文件，不进入提交 ZIP。
+
+
+<a id="english"></a>
+
+## English
+
+[Course video](video/final/battery_dt_course_project_1080p.mp4) · [Evaluation report](reports/results.md) · [Figures](reports/figures/) · [Configuration](config/system.yaml)
+
+### Run the local simulation
+
+Use Linux or WSL2, Bash and Python 3.12. The [launcher](scripts/run_all.py) manages POSIX process groups. It starts a local MQTT broker when `127.0.0.1:1883` is free. If the port is in use, check that it belongs to the intended broker before continuing.
+
+```bash
+git clone https://github.com/chenwudao/Battery-Digital-Twin.git
+cd Battery-Digital-Twin
+python3.12 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+python scripts/run_all.py
+```
+
+Open [Streamlit](http://localhost:8501). Look for incoming measurements and estimates. The two-hour urban load profile takes about 12 minutes at the default 10× speed. Press Ctrl+C in the launcher terminal to stop the services.
+
+**Preserve earlier outputs before rerunning.** The simulator rewrites `data/truth_pack01.csv` and the launcher rewrites service logs. The optional `--fresh` flag also recreates the SQLite database. The following check uses the existing database. Stop the previous run first.
+
+```bash
+python scripts/run_all.py --no-dashboard --speed 20 --duration 300 --exit-with-simulator
+python scripts/query_db.py --variable voltage_V --limit 5
+```
+
+Check recent timestamps in `measurements` and `twin_outputs`. If either table stops updating, inspect `logs/ingestor.log` and `logs/twin.log`. Use `python scripts/mqtt_monitor.py` to inspect messages under `dt/battery/pack01`.
+
+### What the twin sees
+
+The [plant](src/battery_dt/simulator/plant.py) simulates two RC branches. A separate [estimator](src/battery_dt/twin/engine.py) uses one RC branch with different parameters. The extended Kalman filter estimates state of charge, recursive least squares tracks resistance, and the thermal model estimates core temperature. The dashboard lets you inspect alarms and model a change in load.
+
+Ground truth stays outside the MQTT stream. The evaluator joins it by sequence number after each prediction. All reported numbers come from simulated conditions. No physical pack was used for validation.
+
+| Check | Reported result |
+| --- | --- |
+| T1 · Held-out voltage | 13.0 mV RMSE, compared with 285.9 mV without the RC branch |
+| T2 · Charge estimate | Within ±2 percentage points after 6 seconds from a 35-point initial error |
+| T3 · Remaining runtime | 4.23% mean absolute percentage error over the two-hour profile |
+| T4 · Faults | Detection delays of 63 s for increased resistance, 352 s for cooling loss and 1 s for voltage bias |
+| T5 · Packet loss and noise | At 5% packet loss and twice the noise, voltage residual RMS rose from 8.5 to 16.4 mV |
+
+### Reproduce the evaluation
+
+[Parameter identification](scripts/identify_params.py) overwrites fitted parameters and its report. [Evaluation](scripts/evaluate.py) regenerates tables and figures. Use a separate working copy to preserve an earlier run.
+
+```bash
+python scripts/identify_params.py --reuse-log
+python scripts/evaluate.py
+python -m pytest -q
+```
+
+The [tests](tests/) cover the model, preprocessing, estimation, load scenarios, database deduplication and MQTT delivery. The video and archived report are available without running the services.
+
+[返回中文](#zh)
